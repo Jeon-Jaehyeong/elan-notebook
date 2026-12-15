@@ -29,7 +29,7 @@ jobs:
           NOTIFY_EMPTY: 'false'
         run: |
           python3 - <<'EOF'
-          import json, os, sys, urllib.parse, urllib.request
+          import html, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 
           token, chat = os.environ.get("TG_TOKEN"), os.environ.get("TG_CHAT")
           if not token or not chat:
@@ -39,33 +39,26 @@ jobs:
           if not d.get("runs"):
               print("runs 비어 있음"); sys.exit(0)
           run = d["runs"][0]
-          hh = run["ts"][11:13]
           items = [n for n in d.get("news", []) if n.get("run") == run["id"]]
           items.sort(key=lambda n: -int(n.get("prio", 0)))
+
+          esc = lambda s: html.escape(str(s or ""), quote=False)
+          when = re.sub(r"\s*(첫\s*)?정리$", "", run.get("label", ""))
+          when = re.sub(r"(\d{2}):\d{2}$", r"\1시", when)
+          icons = {"업데이트": "🛠", "점검": "🛠", "쿠폰": "🎟", "이벤트": "🎉",
+                   "버그": "🐞", "공략": "📘", "서버": "🖥", "여론": "💬", "주의": "⚠️"}
+
+          def short(body, limit=80):
+              s = re.split(r"(?<=[.!?요다])\s", (body or "").strip())[0].rstrip(".")
+              return s if len(s) <= limit else s[:limit].rstrip() + "…"
 
           force = os.environ.get("FORCE") == "true"
           if not items:
               if not (force or os.environ.get("NOTIFY_EMPTY") == "true"):
                   print("새 소식 없음 — 알림 생략"); sys.exit(0)
-              text = f"🗞 {hh}시 확인 — 새 소식 없음"
+              text = f"🗞 <b>일랜시아 소식</b>  ·  {esc(when)}\n\n새 소식 없음"
           else:
-              lines = [f"🗞 일랜시아 소식 {hh}시 — {len(items)}건"]
+              parts = [f"🗞 <b>일랜시아 소식</b>  ·  {esc(when)}  ·  {len(items)}건"]
               for n in items[:5]:
-                  first = n.get("body", "").split(". ")[0].rstrip(".")
-                  line = f"• {n['title']} — {first}" if first else f"• {n['title']}"
-                  lines.append(line[:200])
-              lines.append("앱 '일랜 수첩' → 소식 탭에서 자세히")
-              text = "\n".join(lines)
-
-          data = urllib.parse.urlencode({
-              "chat_id": chat, "text": text,
-              "disable_web_page_preview": "true",
-          }).encode()
-          with urllib.request.urlopen(
-              f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=30
-          ) as r:
-              res = json.load(r)
-          if not res.get("ok"):
-              sys.exit(f"텔레그램 전송 실패: {res}")
-          print("전송 완료")
-          EOF
+                  icon = icons.get(n.get("tag"), "📌")
+                  hot = "❗" if int(n.get("prio", 0)) >= 5 else
