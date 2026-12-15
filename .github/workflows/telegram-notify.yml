@@ -61,4 +61,32 @@ jobs:
               parts = [f"🗞 <b>일랜시아 소식</b>  ·  {esc(when)}  ·  {len(items)}건"]
               for n in items[:5]:
                   icon = icons.get(n.get("tag"), "📌")
-                  hot = "❗" if int(n.get("prio", 0)) >= 5 else
+                  hot = "❗" if int(n.get("prio", 0)) >= 5 else ""
+                  block = f"{hot}{icon} <b>{esc(n.get('title'))}</b>"
+                  if n.get("body"):
+                      block += f"\n{esc(short(n['body']))}"
+                  meta = esc(n.get("source", ""))
+                  if n.get("url", "").startswith("https://"):
+                      link = f'<a href="{html.escape(n["url"])}">원문</a>'
+                      meta = f"{meta} · {link}" if meta else link
+                  if meta:
+                      block += f"\n<i>{meta}</i>"
+                  parts.append(block)
+              if len(items) > 5:
+                  parts.append(f"… 외 {len(items) - 5}건")
+              parts.append("📱 자세한 내용은 앱 '일랜 수첩' → 소식 탭")
+              text = "\n\n".join(parts)
+
+          data = urllib.parse.urlencode({
+              "chat_id": chat, "text": text, "parse_mode": "HTML",
+              "disable_web_page_preview": "true",
+          }).encode()
+          try:
+              with urllib.request.urlopen(
+                  f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=30
+              ) as r:
+                  res = json.load(r)
+          except urllib.error.HTTPError as e:
+              sys.exit(f"텔레그램 전송 실패: {e.code} {e.read().decode('utf-8', 'replace')}")
+          print("전송 완료")
+          EOF
