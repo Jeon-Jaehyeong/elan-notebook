@@ -1,0 +1,7 @@
+<resources>
+    <color name="pine">#1F4D3A</color>
+    <style name="Theme.Elan" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/pine</item>
+        <item name="android:windowBackground">@color/pine</item>
+    </style>
+</resources>

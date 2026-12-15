@@ -1,0 +1,77 @@
+name: build-apk
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'feed/**'
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  KS_PASS: elan-notebook-key
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Signing key (kept in a private draft release, never committed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download signing-key --pattern stable.keystore --dir app 2>/dev/null; then
+            echo "using stored key"
+          else
+            keytool -genkeypair -keystore app/stable.keystore -alias elan -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=elan-notebook"
+            gh release create signing-key app/stable.keystore --draft --title "signing key (private draft)" --notes "Do not publish."
+          fi
+
+      - name: Build APK
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
+
+      - name: Publish release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v1.0.${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk "elan-notebook-$V.apk"
+          gh release create "$V" "elan-notebook-$V.apk" --title "일랜 수첩 $V" --notes "자동 빌드 (${GITHUB_SHA::7}). 휴대폰에서 아래 APK를 눌러 설치하세요." --latest
+
+      - name: Report status
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p /tmp/ci && cd /tmp/ci
+          git init -q
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          echo "{\"sha\":\"$GITHUB_SHA\",\"run\":$GITHUB_RUN_NUMBER,\"status\":\"$JOB_STATUS\",\"time\":\"$(date -u +%FT%TZ)\"}" > status.json
+          if [ -f "$GITHUB_WORKSPACE/build.log" ]; then
+            grep -E "^e: |error:|Error|FAILURE|What went wrong|Could not|> " "$GITHUB_WORKSPACE/build.log" | head -150 > errors.txt || true
+            tail -n 120 "$GITHUB_WORKSPACE/build.log" > tail.txt
+          fi
+          git add -A
+          git commit -qm "ci run $GITHUB_RUN_NUMBER: $JOB_STATUS"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:ci-status
