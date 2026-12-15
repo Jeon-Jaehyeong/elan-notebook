@@ -32,14 +32,20 @@ jobs:
       - name: Signing key (kept in a private draft release, never committed)
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          if gh release download signing-key --pattern stable.keystore --dir app 2>/dev/null; then
-            echo "using stored key"
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft and .name == "signing key (private draft)")] | sort_by(.created_at) | .[0].assets[]? | select(.name == "stable.keystore") | .id' | head -1)
+          if [ -n "$ID" ]; then
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$ID" > app/stable.keystore
+            echo "using stored key (asset $ID)"
           else
             keytool -genkeypair -keystore app/stable.keystore -alias elan -keyalg RSA -keysize 2048 \
               -validity 10000 -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=elan-notebook"
             gh release create signing-key app/stable.keystore --draft --title "signing key (private draft)" --notes "Do not publish."
+            echo "created new key"
           fi
+          keytool -list -v -keystore app/stable.keystore -storepass "$KS_PASS" | grep -m1 "SHA256:" | tee key-fingerprint.txt
 
       - name: Build APK
         shell: bash
@@ -72,6 +78,7 @@ jobs:
             grep -E "^e: |error:|Error|FAILURE|What went wrong|Could not|> " "$GITHUB_WORKSPACE/build.log" | head -150 > errors.txt || true
             tail -n 120 "$GITHUB_WORKSPACE/build.log" > tail.txt
           fi
+          cp "$GITHUB_WORKSPACE/key-fingerprint.txt" . 2>/dev/null || true
           git add -A
           git commit -qm "ci run $GITHUB_RUN_NUMBER: $JOB_STATUS"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:ci-status
