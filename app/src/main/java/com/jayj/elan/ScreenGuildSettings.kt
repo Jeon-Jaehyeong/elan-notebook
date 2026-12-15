@@ -24,9 +24,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,8 +43,41 @@ private data class RowDraft(val rank: String, val name: String, val dmg: String)
 
 @Composable
 fun GuildScreen() {
+    var mode by rememberSaveable { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("던전 참여") })
+            FilterChip(selected = mode == 1, onClick = {
+                mode = 1
+                if (Repo.connected()) scope.launch { Sync.syncAll() }
+            }, label = { Text("길드원 전투력") })
+            Spacer(Modifier.weight(1f))
+            if (Repo.connected()) {
+                TextButton(onClick = { scope.launch { Sync.syncAll() } }) { Text("동기화") }
+            }
+        }
+        if (Repo.connected()) {
+            Muted(
+                Repo.syncStatus + if (Repo.pendingCount > 0) " · 보낼 기록 ${Repo.pendingCount}건" else "",
+                Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        Box(Modifier.weight(1f)) {
+            if (mode == 0) DungeonPane() else MembersPane()
+        }
+    }
+}
+
+@Composable
+private fun DungeonPane() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val s = Repo.settings
     var uris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
@@ -58,7 +94,7 @@ fun GuildScreen() {
         }
     }
 
-    val runs = Repo.gdRuns
+    val runs = Repo.allGdRuns()
     val latest = runs.firstOrNull()
     val latestNames = latest?.rows?.map { it.name }?.toSet() ?: emptySet()
     data class St(var c: Int = 0, var dmg: Long = 0, var dn: Int = 0, var last: String = "")
@@ -66,8 +102,9 @@ fun GuildScreen() {
     for (r in runs) for (x in r.rows) {
         val o = stats.getOrPut(x.name) { St() }
         o.c++
-        if (x.damage != null) {
-            o.dmg += x.damage
+        val d = x.damage
+        if (d != null) {
+            o.dmg += d
             o.dn++
         }
         if (r.date > o.last) o.last = r.date
@@ -81,7 +118,8 @@ fun GuildScreen() {
         item { Text("길드 던전 참여 기록", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
         item {
             ElanCard {
-                Muted("데미지 순위 화면을 캡쳐해서 올리면 이름과 데미지를 읽어 와요. 저장 전에 틀린 글자를 고쳐 주세요.")
+                Muted("데미지 순위 화면을 캡쳐해서 올리면 이름과 데미지를 읽어 와요. 저장 전에 틀린 글자를 고쳐 주세요." +
+                    if (Repo.connected()) " 저장하면 길드원 모두에게 공유돼요." else "")
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
@@ -160,12 +198,13 @@ fun GuildScreen() {
                             if (list.isEmpty()) {
                                 msg = "참여자 이름이 없어요."
                             } else {
-                                Repo.addGd(GdRun(Repo.newId(), date.trim().ifBlank { LocalDate.now().toString() }, list, note.trim()))
+                                Repo.addGd(GdRun(Repo.newId(), date.trim().ifBlank { LocalDate.now().toString() }, list, note.trim(), s.myName, s.memberId))
                                 msg = "${list.size}명 참여 기록을 저장했어요."
                                 rows.clear()
                                 note = ""
                                 uris = emptyList()
                                 editing = false
+                                if (Repo.connected()) scope.launch { Sync.syncAll() }
                             }
                         }, modifier = Modifier.weight(1f)) { Text("저장") }
                     }
@@ -193,16 +232,19 @@ fun GuildScreen() {
         }
         item { SectionTitle("회차별 기록") }
         if (runs.isEmpty()) item { Muted("아직 기록이 없어요.") }
-        items(runs.toList(), key = { it.id }) { r ->
+        items(runs, key = { it.id }) { r ->
             var open by remember(r.id) { mutableStateOf(false) }
             ElanCard {
                 RowSpaced {
                     Column(Modifier.weight(1f).clickable { open = !open }) {
                         Text("${r.date} · ${r.rows.size}명 참여", fontWeight = FontWeight.Bold)
+                        if (r.by.isNotBlank()) Muted("기록: ${r.by}")
                         if (r.note.isNotBlank()) Muted(r.note)
                         Muted(if (open) "접기" else "펼쳐서 명단 보기")
                     }
-                    IconButton(onClick = { toDelete = r }) { Icon(Icons.Filled.Delete, contentDescription = "삭제") }
+                    if (r.member.isBlank() || r.member == s.memberId) {
+                        IconButton(onClick = { toDelete = r }) { Icon(Icons.Filled.Delete, contentDescription = "삭제") }
+                    }
                 }
                 if (open) {
                     r.rows.forEach { x ->
@@ -218,7 +260,134 @@ fun GuildScreen() {
         item { Spacer(Modifier.height(24.dp)) }
     }
     toDelete?.let { r ->
-        ConfirmDelete("${r.date} 길드 던전 기록 (${r.rows.size}명)", onConfirm = { Repo.deleteGd(r.id) }, onDismiss = { toDelete = null })
+        ConfirmDelete("${r.date} 길드 던전 기록 (${r.rows.size}명)", onConfirm = {
+            Repo.deleteGd(r.id)
+            if (Repo.connected()) scope.launch { Sync.syncAll() }
+        }, onDismiss = { toDelete = null })
+    }
+}
+
+@Composable
+private fun MembersPane() {
+    val scope = rememberCoroutineScope()
+    val s = Repo.settings
+    val mine = Repo.myProfile
+    var name by remember { mutableStateOf(mine.name.ifBlank { s.myName }) }
+    var server by remember { mutableStateOf(mine.server.ifBlank { s.myServer }) }
+    var cls by remember { mutableStateOf(mine.cls) }
+    var level by remember { mutableStateOf(mine.level) }
+    var cp by remember { mutableStateOf(mine.cp?.toString() ?: "") }
+    val abil = remember { mutableStateMapOf<String, String>().apply { putAll(mine.abil) } }
+    var msg by remember { mutableStateOf("") }
+    var openMember by remember { mutableStateOf<String?>(null) }
+
+    val all = Repo.sharedProfiles
+    val latest = all.groupBy { it.member }.mapNotNull { (_, list) -> list.maxByOrNull { it.ts } }
+        .sortedByDescending { it.cp ?: 0L }
+    val weekAgo = LocalDateTime.now().minusDays(7).format(DTF)
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item { Text("내 캐릭터", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+        item {
+            ElanCard {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("캐릭터 이름") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("서버") }, singleLine = true, modifier = Modifier.width(110.dp))
+                }
+                Muted("직업")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CLASSES.forEach { c -> FilterChip(selected = cls == c, onClick = { cls = c }, label = { Text(c) }) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = cp, onValueChange = { v -> cp = v.filter { it.isDigit() } }, label = { Text("전투력") }, singleLine = true,
+                        modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    OutlinedTextField(
+                        value = level, onValueChange = { v -> level = v.filter { it.isDigit() || it == '.' } }, label = { Text("레벨") }, singleLine = true,
+                        modifier = Modifier.width(110.dp), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Muted("어빌리티 (올린 것만 적어도 돼요. 예: 67.18)")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    ABILS.forEach { a ->
+                        OutlinedTextField(
+                            value = abil[a] ?: "", onValueChange = { v -> abil[a] = v.filter { it.isDigit() || it == '.' } },
+                            label = { Text(a) }, singleLine = true, modifier = Modifier.width(104.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    if (name.isBlank()) {
+                        msg = "캐릭터 이름을 넣어 주세요."
+                    } else {
+                        Repo.saveProfile(
+                            Profile(
+                                name = name.trim(), server = server.trim(), cls = cls, level = level.trim(),
+                                cp = cp.toLongOrNull(), abil = abil.filterValues { it.isNotBlank() },
+                            ),
+                        )
+                        msg = if (Repo.connected()) "저장했어요. 길드에 공유 중…" else "저장했어요. 설정에서 길드를 연결하면 공유돼요."
+                        if (Repo.connected()) scope.launch { Sync.syncAll() }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("저장 · 공유") }
+                if (mine.ts.isNotBlank()) Muted("마지막 저장 ${mine.ts}")
+                if (msg.isNotEmpty()) Muted(msg)
+            }
+        }
+        item { SectionTitle("길드원 전투력") }
+        if (!Repo.connected()) {
+            item { Muted("설정 → 길드 공유에서 연결 코드를 넣으면 길드원들의 전투력과 어빌리티가 보여요.") }
+        } else if (latest.isEmpty()) {
+            item { Muted("아직 공유된 캐릭터가 없어요.") }
+        }
+        items(latest, key = { "m-" + it.member }) { p ->
+            val hist = all.filter { it.member == p.member }.sortedBy { it.ts }
+            val past = hist.lastOrNull { it.ts <= weekAgo } ?: hist.firstOrNull()
+            val nowCp = p.cp
+            val oldCp = past?.cp
+            val diff = if (nowCp != null && oldCp != null && past !== p) nowCp - oldCp else null
+            val top = p.abil.entries.sortedByDescending { it.value.toDoubleOrNull() ?: 0.0 }.take(3)
+            ElanCard(Modifier.clickable { openMember = if (openMember == p.member) null else p.member }) {
+                RowSpaced {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            p.name + (if (p.server.isNotBlank()) " [${p.server}]" else "") + (if (p.member == s.memberId) " (나)" else ""),
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Muted(listOf(p.cls, if (p.level.isNotBlank()) "Lv.${p.level}" else "").filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "-" })
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(p.cp?.let { fmtNum(it) } ?: "-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        if (diff != null && diff != 0L) {
+                            Text((if (diff > 0) "+" else "") + fmtNum(diff) + " (7일)", fontSize = 12.sp, color = if (diff > 0) Sage else Berry)
+                        }
+                    }
+                }
+                if (top.isNotEmpty()) Muted(top.joinToString(" · ") { "${it.key} ${it.value}" })
+                if (openMember == p.member) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    p.abil.entries.sortedBy { ABILS.indexOf(it.key) }.forEach { (k, v) ->
+                        RowSpaced {
+                            Text(k)
+                            Text(v)
+                        }
+                    }
+                    Muted("업데이트 ${p.ts} · 기록 ${hist.size}회")
+                    hist.takeLast(6).reversed().forEach { h ->
+                        Muted("${h.ts}  전투력 ${h.cp?.let { fmtNum(it) } ?: "-"}")
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
@@ -235,6 +404,11 @@ fun SettingsScreen() {
     var importOpen by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
+    var codeIn by remember { mutableStateOf("") }
+    var myName by remember { mutableStateOf(s.myName) }
+    var myServer by remember { mutableStateOf(s.myServer) }
+    val clip = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
 
     Column(
         Modifier
@@ -394,6 +568,60 @@ fun SettingsScreen() {
                     if (v.isNotEmpty()) upd(s.copy(extraDaily = s.extraDaily + v))
                     newDaily = ""
                 }) { Text("추가") }
+            }
+        }
+
+        ElanCard {
+            Text("길드 공유", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Muted("길드원들과 길드 던전 · 습격 기록 · 전투력을 구글 시트로 함께 봐요. 길드장이 만든 연결 코드를 붙여넣으세요.")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = myName, onValueChange = { myName = it }, label = { Text("내 캐릭터 이름") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = myServer, onValueChange = { myServer = it }, label = { Text("서버") }, singleLine = true, modifier = Modifier.width(110.dp))
+            }
+            TextButton(onClick = {
+                upd(s.copy(myName = myName.trim(), myServer = myServer.trim()))
+                info = "이름을 저장했어요."
+            }) { Text("이름 저장") }
+            if (Repo.connected()) {
+                Text("연결됨", color = Sage, fontWeight = FontWeight.Bold)
+                Muted(Repo.syncStatus.ifBlank { "아직 동기화 전" } + if (Repo.pendingCount > 0) " · 보낼 기록 ${Repo.pendingCount}건" else "")
+                RowSpaced {
+                    Text("습격 기록도 공유", modifier = Modifier.weight(1f))
+                    Switch(checked = s.shareRaids, onCheckedChange = { upd(s.copy(shareRaids = it)) })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { scope.launch { Sync.syncAll() } }) { Text("지금 동기화") }
+                    OutlinedButton(onClick = {
+                        clip.setText(AnnotatedString(s.syncUrl + "|" + s.syncKey))
+                        info = "연결 코드를 복사했어요. 길드 단톡방에 붙여넣어 주세요."
+                    }) { Text("연결 코드 복사") }
+                }
+                TextButton(onClick = {
+                    upd(s.copy(syncUrl = "", syncKey = ""))
+                    info = "길드 연결을 해제했어요."
+                }) { Text("연결 해제", color = Berry) }
+            } else {
+                OutlinedTextField(
+                    value = codeIn, onValueChange = { codeIn = it },
+                    label = { Text("연결 코드 (https://script.google.com/...|키)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(onClick = {
+                    val parsed = Sync.parseCode(codeIn)
+                    if (parsed == null) {
+                        info = "연결 코드 형식이 맞지 않아요. '웹 앱 주소|키' 형태인지 확인해 주세요."
+                    } else if (myName.isBlank()) {
+                        info = "먼저 내 캐릭터 이름을 넣어 주세요."
+                    } else {
+                        upd(s.copy(syncUrl = parsed.first, syncKey = parsed.second, myName = myName.trim(), myServer = myServer.trim()))
+                        codeIn = ""
+                        info = "연결 중…"
+                        scope.launch {
+                            val ok = Sync.syncAll()
+                            info = if (ok) "길드에 연결됐어요." else "연결에 실패했어요. 코드를 확인해 주세요. (" + Repo.syncStatus + ")"
+                        }
+                    }
+                }) { Text("연결") }
             }
         }
 

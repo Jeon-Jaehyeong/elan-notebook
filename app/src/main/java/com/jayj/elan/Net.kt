@@ -183,3 +183,84 @@ object Ocr {
         return GdRow(rank, name, dmg)
     }
 }
+
+object Sync {
+    private val mutex = kotlinx.coroutines.sync.Mutex()
+
+    private fun open(url: String, method: String): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
+        c.requestMethod = method
+        c.connectTimeout = 15000
+        c.readTimeout = 30000
+        c.setRequestProperty("User-Agent", "elan-notebook")
+        return c
+    }
+
+    private fun follow(first: HttpURLConnection): String {
+        var c = first
+        var code = c.responseCode
+        var hops = 0
+        while (code in 300..399 && hops < 5) {
+            val loc = c.getHeaderField("Location") ?: break
+            c.disconnect()
+            c = open(loc, "GET")
+            code = c.responseCode
+            hops++
+        }
+        try {
+            if (code !in 200..299) throw RuntimeException("HTTP $code")
+            return c.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun post(url: String, body: String): String {
+        val c = open(url, "POST")
+        c.doOutput = true
+        c.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        return follow(c)
+    }
+
+    private fun get(url: String): String = follow(open(url, "GET"))
+
+    /** "URL|KEY" 형식의 연결 코드를 나눈다. */
+    fun parseCode(code: String): Pair<String, String>? {
+        val p = code.trim().split("|")
+        if (p.size < 2) return null
+        val url = p[0].trim()
+        val key = p[1].trim()
+        if (!url.startsWith("https://script.google.com/") || key.isBlank()) return null
+        return url to key
+    }
+
+    suspend fun syncAll(): Boolean = withContext(Dispatchers.IO) {
+        if (!Repo.connected()) return@withContext false
+        mutex.lock()
+        try {
+            val s = Repo.settings
+            for (op in Repo.pendingOps()) {
+                val body = JSONObject(op.toString()).put("key", s.syncKey).toString()
+                val res = JSONObject(post(s.syncUrl, body))
+                if (!res.optBoolean("ok")) throw RuntimeException(res.optString("error", "거절됨"))
+                withContext(Dispatchers.Main) { Repo.removePending(op) }
+            }
+            val url = s.syncUrl + "?key=" + java.net.URLEncoder.encode(s.syncKey, "UTF-8") + "&t=" + System.currentTimeMillis()
+            val text = get(url)
+            val o = JSONObject(text)
+            if (!o.optBoolean("ok")) throw RuntimeException(o.optString("error", "거절됨"))
+            withContext(Dispatchers.Main) {
+                Repo.applyShared(text)
+                Repo.syncStatus = "동기화 " + java.time.LocalTime.now().format(HM)
+            }
+            true
+        } catch (e: Exception) {
+            withContext(Dispatchers.Main) { Repo.syncStatus = "동기화 실패: " + (e.message ?: "오류") }
+            false
+        } finally {
+            mutex.unlock()
+        }
+    }
+}

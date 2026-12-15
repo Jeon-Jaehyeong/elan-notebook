@@ -126,6 +126,11 @@ fun RaidScreen() {
     var msg by remember { mutableStateOf("") }
     var range by rememberSaveable { mutableIntStateOf(1) }
     var toDelete by remember { mutableStateOf<Raid?>(null) }
+    var guildView by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val connected = Repo.connected()
+    val showGuild = connected && guildView
+    val source = if (showGuild) Repo.sharedRaids else Repo.raids.toList()
 
     val recentLocs = Repo.raids.map { it.loc }.filter { it.isNotBlank() }.distinct().take(8)
     val recentItems = (listOf("갈리드") + Repo.raids.flatMap { r -> r.items.map { it.name } }).distinct().take(10)
@@ -136,7 +141,7 @@ fun RaidScreen() {
         7 -> LocalDate.now().minusDays(6).toString()
         else -> "0"
     }
-    val sel = Repo.raids.filter { it.at.take(10) >= cut }
+    val sel = source.filter { it.at.take(10) >= cut }
     val totals = mutableMapOf<String, Long>()
     for (r in sel) for (i in r.items) totals[i.name] = (totals[i.name] ?: 0L) + i.qty
     val byLoc = sel.groupBy { it.loc.ifBlank { "(위치 미기록)" } }
@@ -146,7 +151,21 @@ fun RaidScreen() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { Text("습격 기록", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+        item {
+            RowSpaced {
+                Text("습격 기록", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                if (connected) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(selected = !guildView, onClick = { guildView = false }, label = { Text("내 기록") })
+                        FilterChip(selected = guildView, onClick = {
+                            guildView = true
+                            scope.launch { Sync.syncAll() }
+                        }, label = { Text("길드 전체") })
+                    }
+                }
+            }
+            if (showGuild) Muted("길드원이 공유한 습격 기록이에요. ${Repo.syncStatus}")
+        }
         item {
             ElanCard {
                 Muted("종류")
@@ -207,8 +226,9 @@ fun RaidScreen() {
                     if (loc.isBlank() && items.isEmpty()) {
                         msg = "위치나 획득 재화를 하나 이상 넣어 주세요."
                     } else {
-                        Repo.addRaid(Raid(Repo.newId(), at.trim(), type, loc.trim(), items, memo.trim()))
-                        msg = "저장했어요."
+                        Repo.addRaid(Raid(Repo.newId(), at.trim(), type, loc.trim(), items, memo.trim(), s.myName, s.memberId))
+                        msg = if (connected && s.shareRaids) "저장했어요. 길드에 공유 중…" else "저장했어요."
+                        if (connected) scope.launch { Sync.syncAll() }
                         at = LocalDateTime.now().format(DTF)
                         memo = ""
                         for (k in drafts.indices) drafts[k] = drafts[k].copy(qty = "")
@@ -248,24 +268,29 @@ fun RaidScreen() {
                 }
             }
         }
-        item { SectionTitle("최근 기록") }
-        if (Repo.raids.isEmpty()) item { Muted("아직 기록이 없어요.") }
-        items(Repo.raids.take(80), key = { it.id }) { r ->
+        item { SectionTitle(if (showGuild) "길드 최근 기록" else "최근 기록") }
+        if (source.isEmpty()) item { Muted("아직 기록이 없어요.") }
+        items(source.take(100), key = { it.id }) { r ->
             ElanCard {
                 RowSpaced {
                     Column(Modifier.weight(1f)) {
-                        Text("${r.at.drop(5)} · ${r.type}", fontWeight = FontWeight.Bold)
+                        Text("${r.at.drop(5)} · ${r.type}" + if (showGuild && r.by.isNotBlank()) " · ${r.by}" else "", fontWeight = FontWeight.Bold)
                         if (r.loc.isNotBlank()) Text(r.loc, fontSize = 14.sp)
                         if (r.items.isNotEmpty()) Muted(r.items.joinToString(", ") { "${it.name} ${fmtNum(it.qty)}" })
                         if (r.memo.isNotBlank()) Muted(r.memo)
                     }
-                    IconButton(onClick = { toDelete = r }) { Icon(Icons.Filled.Delete, contentDescription = "삭제") }
+                    if (!showGuild || r.member == s.memberId) {
+                        IconButton(onClick = { toDelete = r }) { Icon(Icons.Filled.Delete, contentDescription = "삭제") }
+                    }
                 }
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
     }
     toDelete?.let { r ->
-        ConfirmDelete("${r.at} ${r.type} 기록", onConfirm = { Repo.deleteRaid(r.id) }, onDismiss = { toDelete = null })
+        ConfirmDelete("${r.at} ${r.type} 기록", onConfirm = {
+            Repo.deleteRaid(r.id)
+            if (connected) scope.launch { Sync.syncAll() }
+        }, onDismiss = { toDelete = null })
     }
 }

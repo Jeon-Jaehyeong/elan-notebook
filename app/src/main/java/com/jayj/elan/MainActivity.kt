@@ -124,6 +124,7 @@ fun App(tabReq: MutableIntState) {
             permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         Feed.refresh()
+        Sync.syncAll()
         Feed.checkUpdate()
     }
     val unseen = Repo.unseenCount()
