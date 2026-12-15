@@ -1,0 +1,71 @@
+name: telegram-notify
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'feed/news.json'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '새 소식이 없어도 보내기 (연결 테스트용)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Send to Telegram
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          NOTIFY_EMPTY: 'false'
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys, urllib.parse, urllib.request
+
+          token, chat = os.environ.get("TG_TOKEN"), os.environ.get("TG_CHAT")
+          if not token or not chat:
+              sys.exit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID Secrets가 없습니다.")
+
+          d = json.load(open("feed/news.json", encoding="utf-8"))
+          if not d.get("runs"):
+              print("runs 비어 있음"); sys.exit(0)
+          run = d["runs"][0]
+          hh = run["ts"][11:13]
+          items = [n for n in d.get("news", []) if n.get("run") == run["id"]]
+          items.sort(key=lambda n: -int(n.get("prio", 0)))
+
+          force = os.environ.get("FORCE") == "true"
+          if not items:
+              if not (force or os.environ.get("NOTIFY_EMPTY") == "true"):
+                  print("새 소식 없음 — 알림 생략"); sys.exit(0)
+              text = f"🗞 {hh}시 확인 — 새 소식 없음"
+          else:
+              lines = [f"🗞 일랜시아 소식 {hh}시 — {len(items)}건"]
+              for n in items[:5]:
+                  first = n.get("body", "").split(". ")[0].rstrip(".")
+                  line = f"• {n['title']} — {first}" if first else f"• {n['title']}"
+                  lines.append(line[:200])
+              lines.append("앱 '일랜 수첩' → 소식 탭에서 자세히")
+              text = "\n".join(lines)
+
+          data = urllib.parse.urlencode({
+              "chat_id": chat, "text": text,
+              "disable_web_page_preview": "true",
+          }).encode()
+          with urllib.request.urlopen(
+              f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=30
+          ) as r:
+              res = json.load(r)
+          if not res.get("ok"):
+              sys.exit(f"텔레그램 전송 실패: {res}")
+          print("전송 완료")
+          EOF
